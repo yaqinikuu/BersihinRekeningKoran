@@ -6,13 +6,13 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
 st.set_page_config(
-    page_title="Pembersih Rekening Koran KUR BNI",
-    page_icon="📊",
+    page_title="Cleaner",
+    page_icon="",
     layout="wide",
 )
 
-st.title("📊 Pembersih Rekening Koran KUR BNI (.xls)")
-st.caption("Upload file rekening koran BNI (.xls), gabung deskripsi yang terpotong, dan download hasil bersihnya (.xlsx).")
+st.title("Pembersih Rekening Koran")
+st.caption("Upload file rekening koran, gabung deskripsi yang terpotong, dan download hasil bersihnya (.xlsx).")
 
 
 def bersihkan_nilai(val):
