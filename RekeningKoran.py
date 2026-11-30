@@ -426,7 +426,7 @@ st.markdown(
 )
 
 upload = st.file_uploader(
-    "Pilih file rekening koran (.xls, .xlsx, .xlsm, .csv, .tsv, .txt)",
+    "  Pilih file rekening koran (.xls, .xlsx, .xlsm, .csv, .tsv, .txt)",
     type=["xls", "xlsx", "xlsm", "csv", "tsv", "txt"],
 )
 
@@ -457,7 +457,6 @@ if upload:
         hide_index=True,
         use_container_width=True,
     )
-    st.write("Header terbaca:", " | ".join(nama))
     st.caption(f"{len(baris_transaksi(rows)):,} baris transaksi ditemukan. Periksa header di atas sebelum melanjutkan.")
 
     # ---- TAHAP 2: proses hanya setelah dikonfirmasi ----
@@ -505,7 +504,7 @@ if upload:
 
     nama_download = os.path.splitext(upload.name)[0] + "_bersih.xlsx"
     st.download_button(
-        "⬇️ Download hasil (.xlsx)",
+        "🔽 Download hasil (.xlsx)",
         data=ke_excel(df),
         file_name=nama_download,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
