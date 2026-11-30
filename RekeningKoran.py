@@ -11,8 +11,8 @@ import streamlit as st
 import xlrd
 
 st.set_page_config(
-    page_title="Bersihkan Rekening Koran | Jamkrindo",
-    page_icon="📊",
+    page_title="Bersihkan Rekening Koran",
+    page_icon="🧹",
     layout="wide",
 )
 
