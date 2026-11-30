@@ -1,212 +1,200 @@
 import io
+import re
+from collections import Counter
+
 import pandas as pd
 import streamlit as st
 import xlrd
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
 
-st.set_page_config(
-    page_title="Cleaner",
-    page_icon="",
-    layout="wide",
-)
-
-st.title("Pembersih Rekening Koran")
-st.caption("Upload file rekening koran, gabung deskripsi yang terpotong, dan download hasil bersihnya (.xlsx).")
+st.set_page_config(page_title="Bersihkan Rekening Koran", layout="wide")
 
 
-def bersihkan_nilai(val):
-    if val is None:
-        return None
-    if isinstance(val, str):
-        teks = val.strip()
-        return None if teks == "" else teks
-    return val
-
-
-def adalah_serial_tanggal(val) -> bool:
-    return isinstance(val, (float, int)) and not isinstance(val, bool) and val > 0
-
-
-def ke_tanggal(val, datemode):
-    if adalah_serial_tanggal(val):
-        try:
-            return xlrd.xldate.xldate_as_datetime(val, datemode)
-        except Exception:
-            return None
-    return None
-
-
-def ke_angka(val):
-    if val is None or isinstance(val, bool):
-        return None
-    if isinstance(val, (int, float)):
-        return float(val)
-    if isinstance(val, str):
-        s = val.strip().replace(" ", "")
-        if not s:
-            return None
-
-        # Tangani format pemisah ribuan/desimal koma dan titik
-        if "," in s and "." in s:
-            if s.rfind(",") > s.rfind("."):
-                s = s.replace(".", "").replace(",", ".")
-            else:
-                s = s.replace(",", "")
-        elif "," in s:
-            parts = s.split(",")
-            if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3):
-                s = s.replace(",", "")
-            else:
-                s = s.replace(",", ".")
-
-        try:
-            return float(s)
-        except ValueError:
-            return None
-    return None
-
-
-def proses_rek_koran(file_bytes: bytes):
+# ---------------------------------------------------------------- logika (tanpa Streamlit)
+def baca_baris(file_bytes: bytes):
     wb = xlrd.open_workbook(file_contents=file_bytes)
-    sheet = wb.sheet_by_index(0)
-
-    transaksi = []
-    baris_sambungan = 0
-
-    for r in range(sheet.nrows):
-        v = sheet.row_values(r)
-        if len(v) < 31:
-            continue
-
-        # Kolom 1 (Posting Date) berupa serial tanggal (float/int) = baris transaksi utama
-        if adalah_serial_tanggal(v[1]):
-            nominal_jumlah = ke_angka(v[23])
-            nominal_saldo = ke_angka(v[30])
-
-            transaksi.append({
-                "posting":   ke_tanggal(v[1], wb.datemode),
-                "efektif":   ke_tanggal(v[5], wb.datemode),
-                "cabang":    bersihkan_nilai(v[9]),
-                "jurnal":    bersihkan_nilai(v[14]),
-                "deskripsi": str(v[18]).strip() if v[18] is not None else "",
-                "jumlah":    nominal_jumlah if nominal_jumlah is not None else 0.0,
-                "dbcr":      bersihkan_nilai(v[28]),
-                "saldo":     nominal_saldo,
-            })
-        else:
-            # Tidak ada tanggal di kolom 1 -> cek apakah sambungan deskripsi
-            teks_desc = str(v[18]).strip() if v[18] is not None else ""
-            if transaksi and teks_desc != "" and teks_desc != "Transaction Description":
-                transaksi[-1]["deskripsi"] = f"{transaksi[-1]['deskripsi']} {teks_desc}".strip()
-                baris_sambungan += 1
-
-    # Hitung total untuk verifikasi
-    debet = sum(t["jumlah"] for t in transaksi if t["dbcr"] == "D")
-    kredit = sum(t["jumlah"] for t in transaksi if t["dbcr"] == "K")
-    sum_balance = sum(t["saldo"] for t in transaksi if isinstance(t["saldo"], (float, int)))
-
-    # Tulis ke Excel baru (.xlsx)
-    out = Workbook()
-    ws = out.active
-    ws.title = "Rek Koran Bersih"
-
-    headers = [
-        "Posting Date",
-        "Effective Date",
-        "Branch",
-        "Journal",
-        "Transaction Description",
-        "Amount",
-        "DB/CR",
-        "Balance",
-    ]
-    ws.append(headers)
-
-    header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
-    header_font = Font(color="FFFFFF", bold=True)
-    for cell in ws[1]:
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-
-    rows_data = []
-    for t in transaksi:
-        row_list = [
-            t["posting"],
-            t["efektif"],
-            t["cabang"],
-            t["jurnal"],
-            t["deskripsi"],
-            t["jumlah"],
-            t["dbcr"],
-            t["saldo"],
-        ]
-        rows_data.append(row_list)
-        ws.append(row_list)
-
-        row_idx = ws.max_row
-        if t["posting"] is not None:
-            ws.cell(row=row_idx, column=1).number_format = "dd/mm/yyyy hh:mm:ss"
-        if t["efektif"] is not None:
-            ws.cell(row=row_idx, column=2).number_format = "dd/mm/yyyy hh:mm:ss"
-        if isinstance(t["jumlah"], (float, int)):
-            ws.cell(row=row_idx, column=6).number_format = "#,##0.00"
-        if isinstance(t["saldo"], (float, int)):
-            ws.cell(row=row_idx, column=8).number_format = "#,##0.00"
-
-    for col in ws.columns:
-        max_len = max((len(str(cell.value or "")) for cell in col), default=10)
-        ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 70)
-
-    buffer = io.BytesIO()
-    out.save(buffer)
-    buffer.seek(0)
-
-    df_preview = pd.DataFrame(rows_data, columns=headers)
-    stats = {
-        "jumlah_transaksi": len(transaksi),
-        "baris_sambungan": baris_sambungan,
-        "debet": debet,
-        "kredit": kredit,
-        "sum_balance": sum_balance,
-    }
-    return buffer, df_preview, stats
+    sh = wb.sheet_by_index(0)
+    return [sh.row_values(r) for r in range(sh.nrows)], wb.datemode
 
 
-# --- UI Upload ---
-uploaded_files = st.file_uploader(
-    "Pilih file rekening koran (.xls)",
-    type=["xls"],
-    accept_multiple_files=True,
-)
+def terisi(v):
+    return [(i, x) for i, x in enumerate(v) if x != ""]
 
-if uploaded_files:
-    for file in uploaded_files:
-        st.divider()
-        st.subheader(f"📄 {file.name}")
 
+def adalah_tanggal(x):
+    return isinstance(x, float) and x > 20000          # serial tanggal Excel (>~1954)
+
+
+def baris_transaksi(rows):
+    """Baris transaksi = sel terisi pertama berupa tanggal & minimal 5 sel terisi."""
+    out = []
+    for r, v in enumerate(rows):
+        t = terisi(v)
+        if len(t) >= 5 and adalah_tanggal(t[0][1]):
+            out.append(r)
+    return out
+
+
+def deteksi_layout(rows):
+    """Semua dideteksi dari isi file: posisi kolom, nama header, kolom tanggal, kolom deskripsi."""
+    trx = baris_transaksi(rows)
+    if not trx:
+        raise ValueError("Tidak ada baris transaksi yang dikenali (baris berawalan tanggal).")
+
+    # 1) posisi kolom data = pola sel terisi yang paling sering
+    pola = Counter(tuple(i for i, _ in terisi(rows[r])) for r in trx)
+    kolom_data = list(max(pola, key=lambda k: (pola[k], len(k))))
+    # baris dengan sel kosong (mis. Balance kosong) tidak boleh jadi acuan: ambil pola terlengkap yang sering
+    terlengkap = max(len(k) for k, n in pola.items() if n >= 0.05 * len(trx))
+    kolom_data = list(max((k for k in pola if len(k) == terlengkap), key=lambda k: pola[k]))
+
+    # 2) header = baris teks terdekat di atas transaksi pertama dengan jumlah sel teks = jumlah kolom data
+    nama = None
+    for r in range(trx[0] - 1, -1, -1):
+        teks = [(i, str(x).strip()) for i, x in terisi(rows[r]) if isinstance(x, str)]
+        if len(teks) == len(kolom_data):
+            nama = [n for _, n in teks]
+            break
+    if nama is None:
+        raise ValueError(f"Baris header dengan {len(kolom_data)} kolom tidak ditemukan di atas transaksi pertama.")
+
+    # 3) kolom tanggal = kolom yang hampir semua isinya tanggal (rentang tahun 2000-2100)
+    kolom_tgl, panjang = [], {}
+    for n, k in zip(nama, kolom_data):
+        vals = [rows[r][k] for r in trx if k < len(rows[r]) and rows[r][k] != ""]
+        if vals and sum(isinstance(x, float) and 36526 <= x <= 73415 for x in vals) >= 0.95 * len(vals):
+            kolom_tgl.append(n)
+        txt = [len(x) for x in vals if isinstance(x, str)]
+        panjang[n] = sum(txt) / len(txt) if txt else 0
+
+    # 4) kolom deskripsi = kolom teks dengan rata-rata isi terpanjang
+    desc = max(panjang, key=panjang.get)
+    return nama, kolom_data, kolom_tgl, desc
+
+
+def proses(rows, datemode):
+    nama, kol, kolom_tgl, desc = deteksi_layout(rows)
+    idx_desc = kol[nama.index(desc)]
+    trx = set(baris_transaksi(rows))
+
+    data = []
+    for r, v in enumerate(rows):
+        if r in trx:
+            rec = {}
+            for n, k in zip(nama, kol):
+                x = v[k] if k < len(v) else ""
+                if n in kolom_tgl and adalah_tanggal(x):
+                    x = xlrd.xldate.xldate_as_datetime(x, datemode)
+                rec[n] = None if x == "" else x
+            data.append(rec)
+        elif data and idx_desc < len(v) and v[idx_desc] != "" and str(v[idx_desc]).strip() != desc:
+            data[-1][desc] = (data[-1][desc] or "") + " " + str(v[idx_desc])     # sambungan deskripsi
+    return pd.DataFrame(data, columns=nama)
+
+
+def cari_dbcr_amount(df):
+    """Kolom DB/CR = kolom teks dengan <=4 nilai unik; Amount = kolom angka tepat sebelumnya."""
+    for j, c in enumerate(df.columns):
+        u = df[c].dropna().astype(str).str.strip().str.upper().unique()
+        if 0 < len(u) <= 4 and all(len(x) <= 6 for x in u) and j > 0 and pd.api.types.is_numeric_dtype(df.iloc[:, j - 1]):
+            return c, df.columns[j - 1]
+    return None, None
+
+
+def baca_footer(rows):
+    """Baris footer 'Total Debet/Credit' dll: label teks + angka (jumlah transaksi, nominal)."""
+    hasil = {}
+    for v in rows:
+        t = terisi(v)
+        label = next((str(x) for _, x in t if isinstance(x, str) and re.match(r"\s*Total\b", x, re.I)), None)
+        angka = [x for _, x in t if isinstance(x, float)]
+        if label and len(angka) >= 2:
+            sisi = "D" if re.search(r"debet|debit|\bdb\b", label, re.I) else "K" if re.search(r"credit|kredit|\bcr\b", label, re.I) else None
+            if sisi:
+                hasil[sisi] = (int(angka[0]), angka[-1])
+    return hasil
+
+
+def ke_excel(df):
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl", datetime_format="dd/mm/yyyy hh:mm:ss") as w:
+        df.to_excel(w, index=False, sheet_name="Rekening Koran")
+        ws = w.sheets["Rekening Koran"]
+        for j, n in enumerate(df.columns, 1):
+            huruf = ws.cell(row=1, column=j).column_letter
+            ws.column_dimensions[huruf].width = 95 if "Description" in n else 20
+            if any(k in n for k in ("Amount", "Balance")):
+                for c in ws[huruf][1:]:
+                    c.number_format = "#,##0"
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- tampilan
+if __name__ == "__main__" or True:
+    st.title("Bersihkan Rekening Koran")
+    st.caption("Upload file hasil export PDF → XLS. Merge cell, gambar, dan header halaman otomatis hilang. "
+               "Header, posisi kolom, kolom tanggal, dan kolom deskripsi dideteksi otomatis dari isi file.")
+    upload = st.file_uploader("Pilih file rekening koran (.xls)", type=["xls"])
+
+    if upload:
+        # ---- TAHAP 1: baca file & tampilkan header yang terdeteksi (belum diproses) ----
         try:
-            excel_buffer, df, stats = proses_rek_koran(file.getvalue())
-
-            c1, c2, c3, c4, c5 = st.columns(5)
-            c1.metric("Jumlah Transaksi", f"{stats['jumlah_transaksi']:,}")
-            c2.metric("Sambungan Digabung", f"{stats['baris_sambungan']:,}")
-            c3.metric("Total Debet (D)", f"{stats['debet']:,.0f}")
-            c4.metric("Total Kredit (K)", f"{stats['kredit']:,.0f}")
-            c5.metric("Sum Balance", f"{stats['sum_balance']:,.0f}")
-
-            nama_output = file.name.rsplit(".", 1)[0] + "_hasil.xlsx"
-            st.download_button(
-                label=f"⬇️ Download {nama_output}",
-                data=excel_buffer,
-                file_name=nama_output,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key=f"dl_{file.name}",
-            )
-
-            with st.expander("Lihat Preview Data (100 baris pertama)", expanded=True):
-                st.dataframe(df.head(100), width="stretch")
-
+            rows, dm = baca_baris(upload.getvalue())
+            nama, kol, kolom_tgl, desc = deteksi_layout(rows)
         except Exception as e:
-            st.error(f"Gagal memproses `{file.name}`: {e}")
+            st.error(f"Gagal membaca layout file: {e}")
+            st.stop()
+
+        st.subheader("1. Header yang terdeteksi")
+        st.dataframe(pd.DataFrame({
+            "No": range(1, len(nama) + 1),
+            "Header (dari Excel)": nama,
+            "Posisi kolom data": kol,
+            "Jenis": ["Tanggal" if n in kolom_tgl else "Deskripsi (tempat sambungan teks)" if n == desc else "Umum"
+                      for n in nama],
+        }), hide_index=True, width="stretch")
+        st.write("Header terbaca: ", " | ".join(nama))
+        st.caption(f"{len(baris_transaksi(rows)):,} baris transaksi ditemukan. Periksa header di atas sebelum melanjutkan.")
+
+        # ---- TAHAP 2: proses hanya setelah dikonfirmasi ----
+        kunci = f"{upload.name}-{upload.size}"
+        if st.button("Header sudah benar, lanjutkan proses", type="primary"):
+            st.session_state["lanjut"] = kunci
+        if st.session_state.get("lanjut") != kunci:
+            st.stop()
+
+        df = proses(rows, dm)
+        st.subheader("2. Hasil")
+
+        col_dbcr, col_amt = cari_dbcr_amount(df)
+        if col_dbcr:
+            kode = df[col_dbcr].astype(str).str.strip().str.upper()
+            m_d, m_k = kode.isin(["D", "DB", "DEBIT", "DEBET"]), kode.isin(["K", "CR", "KREDIT", "CREDIT"])
+            deb, kre = df.loc[m_d, col_amt].sum(), df.loc[m_k, col_amt].sum()
+            n_d, n_k = int(m_d.sum()), int(m_k.sum())
+        else:
+            deb = kre = n_d = n_k = 0
+            st.warning("Kolom DB/CR dan Amount tidak terdeteksi, total debet/kredit tidak dihitung.")
+
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Jumlah transaksi", f"{len(df):,}")
+        c2.metric("Total debet (D)", f"{deb:,.0f}")
+        c3.metric("Total kredit (K)", f"{kre:,.0f}")
+        st.caption(f"Kolom terdeteksi: {', '.join(df.columns)}")
+
+        foot = baca_footer(rows)
+        if foot.get("D") and foot.get("K"):
+            ok = (foot["D"] == (n_d, deb)) and (foot["K"] == (n_k, kre))
+            if ok:
+                st.success(f"✅ Cocok dengan footer file asli (Debet {foot['D'][0]:,} trx, Kredit {foot['K'][0]:,} trx).")
+            else:
+                st.error(f"❌ TIDAK cocok dengan footer. Footer: Debet {foot['D'][0]:,} trx / {foot['D'][1]:,.0f}, "
+                         f"Kredit {foot['K'][0]:,} trx / {foot['K'][1]:,.0f}. Ada baris yang terlewat atau layout berbeda.")
+        else:
+            st.warning("Footer 'Total Debet / Total Credit' tidak ditemukan, cocokkan total secara manual.")
+
+        st.dataframe(df, width="stretch", height=450)
+        st.download_button("Download hasil (.xlsx)", data=ke_excel(df),
+                           file_name="rekening_koran_bersih.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
