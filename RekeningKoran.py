@@ -419,9 +419,7 @@ inject_liquid_glass_ui()
 st.markdown(
     """
     <div class="glass-hero">
-        <h1>💧 Bersihkan Rekening Koran</h1>
-        <p>Mendukung <b>.xls</b> (via <code>xlrd</code>), <b>.xlsx / .xlsm / .csv / .tsv / .txt</b> (via <code>pandas</code>).
-        Merge cell, gambar, dan header halaman otomatis dibersihkan dengan deteksi layout cerdas.</p>
+        <h1>Bersihkan Rekening Koran</h1>
     </div>
     """,
     unsafe_allow_html=True,
