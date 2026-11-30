@@ -24,11 +24,45 @@ def bersihkan_nilai(val):
     return val
 
 
+def adalah_serial_tanggal(val) -> bool:
+    return isinstance(val, (float, int)) and not isinstance(val, bool) and val > 0
+
+
 def ke_tanggal(val, datemode):
-    if isinstance(val, (float, int)) and not isinstance(val, bool) and val > 0:
+    if adalah_serial_tanggal(val):
         try:
             return xlrd.xldate.xldate_as_datetime(val, datemode)
         except Exception:
+            return None
+    return None
+
+
+def ke_angka(val):
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        s = val.strip().replace(" ", "")
+        if not s:
+            return None
+
+        # Tangani format pemisah ribuan/desimal koma dan titik
+        if "," in s and "." in s:
+            if s.rfind(",") > s.rfind("."):
+                s = s.replace(".", "").replace(",", ".")
+            else:
+                s = s.replace(",", "")
+        elif "," in s:
+            parts = s.split(",")
+            if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3):
+                s = s.replace(",", "")
+            else:
+                s = s.replace(",", ".")
+
+        try:
+            return float(s)
+        except ValueError:
             return None
     return None
 
@@ -42,20 +76,23 @@ def proses_rek_koran(file_bytes: bytes):
 
     for r in range(sheet.nrows):
         v = sheet.row_values(r)
-        if len(v) <= 30:
+        if len(v) < 31:
             continue
 
-        # Kolom 1 (Posting Date) berupa float = baris transaksi utama
-        if isinstance(v[1], float):
+        # Kolom 1 (Posting Date) berupa serial tanggal (float/int) = baris transaksi utama
+        if adalah_serial_tanggal(v[1]):
+            nominal_jumlah = ke_angka(v[23])
+            nominal_saldo = ke_angka(v[30])
+
             transaksi.append({
                 "posting":   ke_tanggal(v[1], wb.datemode),
                 "efektif":   ke_tanggal(v[5], wb.datemode),
                 "cabang":    bersihkan_nilai(v[9]),
                 "jurnal":    bersihkan_nilai(v[14]),
                 "deskripsi": str(v[18]).strip() if v[18] is not None else "",
-                "jumlah":    v[23] if isinstance(v[23], (float, int)) else 0.0,
+                "jumlah":    nominal_jumlah if nominal_jumlah is not None else 0.0,
                 "dbcr":      bersihkan_nilai(v[28]),
-                "saldo":     v[30] if isinstance(v[30], (float, int)) else None,
+                "saldo":     nominal_saldo,
             })
         else:
             # Tidak ada tanggal di kolom 1 -> cek apakah sambungan deskripsi
@@ -169,7 +206,7 @@ if uploaded_files:
             )
 
             with st.expander("Lihat Preview Data (100 baris pertama)", expanded=True):
-                st.dataframe(df.head(100), use_container_width=True)
+                st.dataframe(df.head(100), width="stretch")
 
         except Exception as e:
             st.error(f"Gagal memproses `{file.name}`: {e}")
